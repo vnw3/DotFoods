@@ -22,23 +22,24 @@ TOTAL_FLOOR_POSITIONS = FLOOR_POSITIONS_LENGTH * FLOOR_POSITIONS_WIDTH    # 24
 EPS = 1e-9
 
 
-def best_fit_decreasing_pack(sizes, capacity):
+def best_fit_decreasing_pack(sizes, capacity, items):
     """
     Packs items into bins using Best Fit Decreasing algorithm.
     
     Args:
         sizes: List of item sizes (volumes/heights) to pack
         capacity: Maximum capacity per bin
+        items: List of item identifiers corresponding to sizes
         
     Returns:
-        List of bins, where each bin is a list of (original_index, size) tuples
+        List of bins, where each bin is a list of (original_index, size, item) tuples
     """
     # Sort items by size (largest first) with original indices
-    indexed = sorted(enumerate(sizes), key=lambda x: -x[1])
-    bins = []  # List of bins, each bin is a list of (index, size) tuples
+    indexed = sorted(enumerate(zip(sizes, items)), key=lambda x: -x[1][0])
+    bins = []  # List of bins, each bin is a list of (index, size, item) tuples
     rem = []   # Remaining capacity for each bin
     
-    for idx, sz in indexed:
+    for idx, (sz, item) in indexed:
         # Find the bin with minimum remaining space that can fit this item
         best_bin_idx = -1
         min_remaining = float('inf')
@@ -50,11 +51,11 @@ def best_fit_decreasing_pack(sizes, capacity):
         
         if best_bin_idx != -1:
             # Place in best fitting bin
-            bins[best_bin_idx].append((idx, sz))
+            bins[best_bin_idx].append((idx, sz, item))
             rem[best_bin_idx] -= sz
         else:
             # Create new bin
-            bins.append([(idx, sz)])
+            bins.append([(idx, sz, item)])
             rem.append(capacity - sz)
     
     return bins
@@ -217,7 +218,8 @@ def pallet_optimization(df):
                         "height": new_height,
                         "items": [("__BASE__", PALLET_THICKNESS), (item, layer_height)],
                         "breaks": 0,
-                        "top_item": item
+                        "top_item": item,
+                        "mixed_items": set()
                     }
                     stacks.append(new_stack)
                 else:
@@ -230,6 +232,7 @@ def pallet_optimization(df):
         
         # PHASE 3: Create mixed layers from partials using Best Fit Decreasing
         if partials:
+            partial_items = [item for (item, _) in partials]
             partial_vols = [pv for (_, pv) in partials]
             
             # Calculate maximum capacity for mixed layers
@@ -238,11 +241,13 @@ def pallet_optimization(df):
             mixed_layer_max_capacity = AVAILABLE_STACKING_HEIGHT
             
             # Pack partials into bins using Best Fit Decreasing
-            bins = best_fit_decreasing_pack(partial_vols, capacity=mixed_layer_max_capacity)
+            bins = best_fit_decreasing_pack(partial_vols, capacity=mixed_layer_max_capacity, items=partial_items)
             
             for b in bins:
                 # Calculate total volume (height) of this mixed bin
-                bin_total = sum(sz for (_, sz) in b)
+                bin_total = sum(sz for (_, sz, _) in b)
+                # Get unique items in this bin
+                unique_items_in_bin = set(item for (_, _, item) in b)
                 placed = False
                 
                 # RULE 1: Try to place on stacks where top is already MIXED (no pallet break)
@@ -254,6 +259,7 @@ def pallet_optimization(df):
                         if s["height"] + bin_total <= TRUCK_MAX_HEIGHT + EPS:
                             s["items"].append(("MIXED", bin_total))
                             s["height"] += bin_total
+                            s["mixed_items"].update(unique_items_in_bin)
                             placed = True
                             break
                 
@@ -274,6 +280,7 @@ def pallet_optimization(df):
                             s["items"].append(("MIXED", bin_total))
                             s["height"] += bin_total
                             s["top_item"] = "MIXED"
+                            s["mixed_items"].update(unique_items_in_bin)
                             placed = True
                             break
                 
@@ -287,13 +294,14 @@ def pallet_optimization(df):
                         "height": new_height,
                         "items": [("__BASE__", PALLET_THICKNESS), ("MIXED", bin_total)],
                         "breaks": 0,
-                        "top_item": "MIXED"
+                        "top_item": "MIXED",
+                        "mixed_items": unique_items_in_bin.copy()
                     }
                     stacks.append(new_stack)
                 else:
                     print(f"Warning: Mixed layer (height={new_height:.4f}) exceeds truck max height. Skipping.")
         
-        # PHASE 4: Calculate final metrics
+        # PHASE 4: Calculate final metrics and identify mixed pallets
         junk_base_pallets = len(stacks)
         pallet_breaks_between_layers = sum(s["breaks"] for s in stacks)
         
@@ -302,15 +310,31 @@ def pallet_optimization(df):
         total_base_pallets = base_pallets_full + base_pallets_junk
         total_pallets_used = base_pallets_full + base_pallets_junk + pallet_breaks_between_layers
         
-        rows.append({
+        # Identify mixed pallets and their item counts
+        mixed_pallets = []
+        for s in stacks:
+            if s["top_item"] == "MIXED" and len(s["mixed_items"]) > 0:
+                mixed_pallets.append(len(s["mixed_items"]))
+        
+        total_mixed_pallets = len(mixed_pallets)
+        
+        # Build the result row
+        result_row = {
             "Customer #": cust,
             "Customer Load Number": load,
             "Base Pallets (Fully Utilized)": int(base_pallets_full),
             "Base Pallets (Junk Side)": int(base_pallets_junk),
             "Total Base Pallets": int(total_base_pallets),
             "Pallet Breaks (Between Layers)": int(pallet_breaks_between_layers),
+            "Total Mixed Pallets": int(total_mixed_pallets),
             "Total Pallets Used": int(total_pallets_used)
-        })
+        }
+        
+        # Add dynamic columns for each mixed pallet
+        for i, item_count in enumerate(mixed_pallets, start=1):
+            result_row[f"Mixed Pallet #{i} Item Count"] = int(item_count)
+        
+        rows.append(result_row)
     
     return pd.DataFrame(rows)
 
@@ -321,14 +345,4 @@ if __name__ == "__main__":
     df = pd.read_csv(file_path)
     result = pallet_optimization(df)
     print(result)
-    result.to_csv("Pallet_Optimization_Result2.csv", index=False)
-    
-    # print("\n" + "="*60)
-    # print("OPTIMIZATION SUMMARY")
-    # print("="*60)
-    # print(f"Truck Dimensions: {TRUCK_LENGTH_INCHES}\" L × {TRUCK_WIDTH_INCHES}\" W × {TRUCK_HEIGHT_INCHES}\" H")
-    # print(f"Pallet Dimensions: {PALLET_LENGTH_INCHES}\" L × {PALLET_WIDTH_INCHES}\" W × {PALLET_HEIGHT_INCHES}\" H")
-    # print(f"Floor Capacity: {TOTAL_FLOOR_POSITIONS} pallet positions ({FLOOR_POSITIONS_LENGTH} × {FLOOR_POSITIONS_WIDTH})")
-    # print(f"Normalized Pallet Thickness: {PALLET_THICKNESS:.5f}")
-    # print(f"Normalized Available Stacking Height: {AVAILABLE_STACKING_HEIGHT:.5f}")
-    # print("="*60)
+    result.to_csv("Pallet_Optimization_Result3.csv", index=False)
