@@ -310,13 +310,22 @@ def pallet_optimization(df):
         total_base_pallets = base_pallets_full + base_pallets_junk
         total_pallets_used = base_pallets_full + base_pallets_junk + pallet_breaks_between_layers
         
-        # Identify mixed pallets and their item counts
-        mixed_pallets = []
-        for s in stacks:
-            if s["top_item"] == "MIXED" and len(s["mixed_items"]) > 0:
-                mixed_pallets.append(len(s["mixed_items"]))
+        # Count pallets (floor pallets or pallet breaks) that have MIXED layers directly on top
+        total_mixed_pallets = 0
+        mixed_pallets_item_counts = []
         
-        total_mixed_pallets = len(mixed_pallets)
+        for s in stacks:
+            # Check each item in the stack to see if it's a pallet with MIXED on top
+            for i in range(len(s["items"]) - 1):
+                current_item = s["items"][i]
+                next_item = s["items"][i + 1]
+                
+                # Check if current item is a pallet (base or break) and next item is MIXED
+                if (current_item[0] == "__BASE__" or current_item[0] == "__PALLET_BREAK__") and next_item[0] == "MIXED":
+                    total_mixed_pallets += 1
+                    # Store the count of unique items in this mixed layer
+                    if len(s["mixed_items"]) > 0:
+                        mixed_pallets_item_counts.append(len(s["mixed_items"]))
         
         # Build the result row
         result_row = {
@@ -331,7 +340,7 @@ def pallet_optimization(df):
         }
         
         # Add dynamic columns for each mixed pallet
-        for i, item_count in enumerate(mixed_pallets, start=1):
+        for i, item_count in enumerate(mixed_pallets_item_counts, start=1):
             result_row[f"Mixed Pallet #{i} Item Count"] = int(item_count)
         
         rows.append(result_row)
@@ -345,4 +354,4 @@ if __name__ == "__main__":
     df = pd.read_csv(file_path)
     result = pallet_optimization(df)
     print(result)
-    result.to_csv("Pallet_Optimization_Result3.csv", index=False)
+    result.to_csv("Pallet_Optimization_Result.csv", index=False)
